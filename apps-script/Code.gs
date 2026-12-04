@@ -133,7 +133,7 @@ const PUBLISH_MIN_LEAD_MINUTES = 12;
  * SCHEDULER
  * ========================================================= */
 
-const WATCHDOG_MINUTES = 1;
+const WATCHDOG_MINUTES = 5; // v14: 1-min watchdog exhausted the 90-min daily trigger quota
 const SLOT_GRACE_MINUTES = 180;
 const MAX_SLOT_RETRIES_PER_DAY = 120;
 
@@ -239,7 +239,7 @@ const AGNES_SECONDS = '12';
 const GRAPH_API_VERSION = 'v26.0';
 
 // Instagram publishing auth path.
-const INSTAGRAM_API_MODE = 'INSTAGRAM_LOGIN';
+const INSTAGRAM_API_MODE = 'FACEBOOK_LOGIN'; // token comes from Facebook Login (graph.facebook.com)
 
 const INSTAGRAM_TRIAL_GRADUATION = 'SS_PERFORMANCE';
 
@@ -1005,6 +1005,11 @@ function normalizeIdea(idea, slot) {
   idea.aiGenerated = true;
   idea.aiDisclosureRequired = true;
   idea.hashtags = idea.instagramHashtags;
+  // v14 SEO: demand-validated keyword + rebuilt metadata (V14_SEO.gs).
+  if (typeof seoOptimizeIdea_ === 'function' && !idea._seoApplied) {
+    try { idea = seoOptimizeIdea_(idea); }
+    catch (e) { log('WARN', 'v14 SEO skipped: ' + e.message, 'seo'); }
+  }
   return safeIdea_(idea);
 }
 
@@ -1955,7 +1960,11 @@ function uploadToGitHub(fileName, blob, cfg) {
  * INSTAGRAM — SAFE / LOW-FREQUENCY API CLIENT
  * ========================================================= */
 
-function igBase(cfg) { return 'https://graph.instagram.com/' + cfg.graphVersion; }
+function igBase(cfg) {
+  const mode = PropertiesService.getScriptProperties().getProperty('INSTAGRAM_API_MODE') || INSTAGRAM_API_MODE;
+  const host = mode === 'INSTAGRAM_LOGIN' ? 'https://graph.instagram.com/' : 'https://graph.facebook.com/';
+  return host + cfg.graphVersion;
+}
 
 function instagramPauseUntil_() {
   const raw = PropertiesService.getScriptProperties().getProperty(P.INSTAGRAM_PAUSED_UNTIL);
@@ -2846,6 +2855,9 @@ function pickCTA_(list, idea, slot) {
  * "more". Hashtags sit at the bottom, separated.
  */
 function seoBuildInstagramCaption_(idea, captionOverride) {
+  if (idea && idea._seoApplied && !captionOverride && idea.instagramReelCaption) {
+    return String(idea.instagramReelCaption);
+  }
   const kw = String(idea.primaryKeyword || '').trim();
 
   let first = String(captionOverride || idea.instagramReelCaption || idea.visualHook || '')
@@ -2881,6 +2893,7 @@ function seoBuildInstagramCaption_(idea, captionOverride) {
  * and readers engage with more context per post.
  */
 function seoBuildFacebookCaption_(idea) {
+  if (idea && idea._seoApplied && idea.facebookCaption) return String(idea.facebookCaption);
   const kw = String(idea.primaryKeyword || '').trim();
 
   let first = String(idea.facebookCaption || idea.visualHook || idea.concept)
@@ -2991,23 +3004,26 @@ function filterYouTubeSpecificTags_(tags) {
 
 function buildYouTubeMetadata_(idea, slot, scheduledAt) {
   const short = slot === 2 || String(idea.youtubeType).toUpperCase() === 'SHORT';
+  const v14 = idea._seoApplied === true;
 
-  const title = seoBuildYouTubeTitle_(idea, short);
+  const title = v14 ? String(idea.youtubeTitle) : seoBuildYouTubeTitle_(idea, short);
 
   // YouTube surfaces the first three hashtags above the title.
-  const hs = youtubeHashtags_(
+  const hs = v14 && idea.youtubeHashtags && idea.youtubeHashtags.length
+    ? idea.youtubeHashtags.slice(0, 3)
+    : youtubeHashtags_(
     (idea.youtubeHashtags && idea.youtubeHashtags.length
       ? idea.youtubeHashtags
       : normalizeHashtags_(idea.instagramHashtags, idea.primaryKeyword,
           [].concat(idea.secondaryKeywords || [])))
   ).slice(0, 3);
 
-  const desc = seoBuildYouTubeDescription_(idea, hs);
+  const desc = v14 ? String(idea.youtubeDescription) : seoBuildYouTubeDescription_(idea, hs);
 
   // Keep tags tightly related to this video's subject. Do not append broad
   // semantic or rotating multilingual keyword packs: tags are secondary
   // discovery metadata, not a place to stuff every market/language.
-  const tagSource = []
+  const tagSource = v14 ? (idea.youtubeTags || []).slice() : []
     .concat(idea.primaryKeyword ? [idea.primaryKeyword] : [])
     .concat(Array.isArray(idea.secondaryKeywords) ? idea.secondaryKeywords.slice(0, 5) : [])
     .concat(Array.isArray(idea.longTailKeywords) ? idea.longTailKeywords.slice(0, 3) : [])
@@ -6044,11 +6060,11 @@ function testGitHubAuth() {
 
 function REPAIR_INSTAGRAM_SAFE_MODE() {
   const p = PropertiesService.getScriptProperties();
-  p.setProperty(P.INSTAGRAM_API_MODE, 'INSTAGRAM_LOGIN');
+  p.setProperty(P.INSTAGRAM_API_MODE, INSTAGRAM_API_MODE);
   p.deleteProperty(P.INSTAGRAM_PAUSED_UNTIL);
   p.deleteProperty(P.INSTAGRAM_LAST_CALL_AT);
   log('INFO', 'Instagram safe mode repaired; automatic retries remain classified by error type.', 'instagram');
-  return {mode:'INSTAGRAM_LOGIN', base:'https://graph.instagram.com/' + GRAPH_API_VERSION};
+  return {mode:INSTAGRAM_API_MODE, base:igBase({graphVersion:GRAPH_API_VERSION})};
 }
 
 
@@ -7233,11 +7249,11 @@ const TOPIC_STATS_KEY = 'FACTORY_TOPIC_STATS';
 
 const TOPIC_CATEGORIES = {
   neon_visualizer: {
-    w: 5, label: 'Beat-synced neon visualizers',
+    w: 2, label: 'Beat-synced neon visualizers',
     examples: ['neon equalizer bars pulsing to bass', 'circular spectrum ring exploding into particles on the drop', 'waveform tunnel flying forward on every kick']
   },
   bass_speakers: {
-    w: 5, label: 'Speakers, subwoofers and bass drops',
+    w: 7, label: 'Speakers, subwoofers and bass drops',
     examples: ['subwoofer cone pumping in slow motion', 'water jumping into cymatics patterns on a speaker', 'speaker stack shaking light dust on the drop']
   },
   dj_decks: {
@@ -7249,20 +7265,24 @@ const TOPIC_CATEGORIES = {
     examples: ['tonearm needle drop macro', 'light sweeping across spinning grooves', 'record spinning faster into the drop']
   },
   drum_pads: {
-    w: 3, label: 'Drum pads and drum kits',
+    w: 6, label: 'Drum pads and drum kits',
     examples: ['finger drumming on glowing pads', 'slow-motion drumstick hitting a snare with light ripples', 'cymbal shimmering in coloured light']
   },
   stage_lights: {
-    w: 3, label: 'Concert-stage lights and laser shows (no performers)',
+    w: 2, label: 'Concert-stage lights and laser shows (no performers)',
     examples: ['laser beams fanning through haze on the kick', 'moving-head lights sweeping on the snare', 'LED wall pulsing behind an empty stage']
   },
   abstract_motion: {
-    w: 3, label: 'Rhythmic abstract motion',
+    w: 1, label: 'Rhythmic abstract motion',
     examples: ['liquid chrome rippling on every kick', 'geometric shapes snapping together on the beat', 'particle field bursting on the drop']
   },
   desi_rhythm: {
-    w: 2, label: 'Desi rhythm visuals (dhol, tabla, dholak) with neon light',
+    w: 8, label: 'Desi rhythm visuals (dhol, tabla, dholak) with neon light',
     examples: ['neon-lit dhol hits throwing gold light', 'tabla close-up with light ripples on each bol', 'dholak rhythm driving a festival light pattern']
+  },
+  speaker_test: {
+    w: 7, label: 'Speaker and subwoofer test (photoreal gear, framed as a test viewers run on their own device)',
+    examples: ['photoreal subwoofer cone pumping on a low sub-bass sweep', 'bookshelf speaker pair with a stereo left-right test pulse', 'car subwoofer box flexing on a deep 808 hit']
   },
   retro_audio: {
     w: 2, label: 'Retro audio gear and lofi beats',
@@ -7525,7 +7545,7 @@ function buildIdeaPrompt_(slot, plan, avoid, feedback) {
     'RULES',
     '- 100% original: no real artists, DJs, bands, songs, lyrics, labels, festivals, venues, celebrities or brand names anywhere in the record. No copyrighted music, characters or logos. No identifiable people or faces (anonymous hands on an instrument are OK). No text overlays. Never claim the clip is real concert footage or a real song.',
     '- The audio is an original AI-generated instrumental beat; do not describe it as any existing track or artist style "by" someone.',
-    '- primaryKeyword: 2-4 words a real person would type into Instagram or YouTube search (for example "neon beat visualizer", "subwoofer bass drop", "dhol beat visuals"). No invented jargon.',
+    '- primaryKeyword: 2-4 words a real person would type into Instagram or YouTube search (for example "neon beat visualizer", "subwoofer bass drop", "dhol beat visuals"). No invented jargon. It is only a hint: the script snaps it to a demand-validated YouTube search phrase, so return a plain common phrase.',
     '- youtubeTitle: 40-85 characters, starts with the primaryKeyword naturally, then a clear curiosity/payoff phrase; no ALL-CAPS words and no #Shorts suffix.',
     '- instagramReelCaption: ONE line under 120 characters that contains the primaryKeyword in its first 60 characters and works as a standalone hook.',
     '- seoSentence: ONE natural sentence (20-40 words) that uses the primaryKeyword and one secondary keyword. Not a keyword list.',
